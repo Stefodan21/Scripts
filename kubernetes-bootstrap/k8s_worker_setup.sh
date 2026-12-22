@@ -74,6 +74,7 @@ if [[ -f /etc/kubernetes/kubelet.conf ]]; then
 elif [[ $# -gt 0 ]]; then
   [[ -f "$1" ]] || { echo 'Join command file not found' >&2; exit 1; }
   echo 'Running join command from supplied file.'
+
   run_join_file "$1"
 else
   echo 'Worker setup complete. Run the kubeadm join command from your control plane on this worker.'
