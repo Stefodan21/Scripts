@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# Install Kubernetes v1.38 prerequisites and tools on Ubuntu/Debian.
-# Usage: sudo bash setup_kubernetes.sh [hostname]
+# Install Kubernetes (default v1.38) on Ubuntu/Debian, initialize the control plane,
+# and print the kubeadm join command for worker nodes.
+# Usage: sudo bash k8s_controlnode.sh [hostname]
+#        sudo K8S_VERSION=v1.37 POD_CIDR=192.168.0.0/16 bash k8s_controlnode.sh [hostname]
 set -euo pipefail
 
-# K8S_VERSION="v1.38"
-# NODE_NAME="${1:-k8s-control}"
+K8S_VERSION="${K8S_VERSION:-v1.38}"
+POD_CIDR="${POD_CIDR:-10.244.0.0/16}"
+NODE_NAME="${1:-k8s-control}"
+
+if [[ ! $K8S_VERSION =~ ^v[0-9]+\.[0-9]+$ ]]; then
+  echo "K8S_VERSION must be a minor version like v1.38 (got '$K8S_VERSION')." >&2
+  exit 1
+fi
 
 if [[ $EUID -ne 0 ]]; then
   echo 'Run this script with sudo.' >&2
@@ -17,7 +25,7 @@ if ! command -v apt-get >/dev/null; then
 fi
 
 # Set this node's hostname. Edit /etc/hosts separately for other nodes.
-# hostnamectl set-hostname "$NODE_NAME"
+hostnamectl set-hostname "$NODE_NAME"
 
 # Load kernel modules now and at boot.
 cat > /etc/modules-load.d/containerd.conf <<'MODULES'
@@ -63,4 +71,13 @@ systemctl enable kubelet
 kubeadm version
 kubectl version --client
 kubelet --version
-printf '\nInstallation complete. This does not initialize a cluster.\n'
+
+# Initialize the control plane once; reruns only issue a fresh join token.
+if [[ -f /etc/kubernetes/admin.conf ]]; then
+  echo 'Control plane already initialized; skipping kubeadm init.'
+else
+  kubeadm init --pod-network-cidr="$POD_CIDR" --skip-token-print
+fi
+
+printf '\nRun this on each worker node to join the cluster (token expires in 24 hours):\n\n'
+kubeadm token create --print-join-command
