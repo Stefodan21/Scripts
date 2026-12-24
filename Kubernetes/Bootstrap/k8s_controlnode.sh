@@ -71,8 +71,22 @@ kubelet --version
 sudo systemctl enable kubelet
 sudo systemctl start kubelet
 
-# Initialize the Kubernetes control plane
-sudo kubeadm init
+
+# Enable cgroups v1 compatibility for older Linux distributions
+# such as Ubuntu 20.04. Newer distributions use cgroups v2 by
+# default and do not require this workaround.
+# Skip the SystemVerification preflight check to allow initialization.
+
+cat > kubeadm-config.yaml <<EOF
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+failCgroupV1: false
+EOF
+
+sudo kubeadm init --config kubeadm-config.yaml --ignore-preflight-errors=SystemVerification
+
+    
+
 
 # Generate the worker node join command
 sudo kubeadm token create --print-join-command
