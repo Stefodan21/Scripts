@@ -78,6 +78,9 @@ sudo systemctl start kubelet
 # Skip the SystemVerification preflight check to allow initialization.
 
 cat > kubeadm-config.yaml <<EOF
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+---
 apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration
 failCgroupV1: false
