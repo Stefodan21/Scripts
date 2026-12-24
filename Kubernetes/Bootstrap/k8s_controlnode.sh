@@ -1,59 +1,76 @@
-#!/usr/bin/env bash
-# Install and initialize a Kubernetes control node on Ubuntu/Debian.
-# Usage: sudo bash k8s_controlnode.sh [hostname]
+#!/bin/bash
+# Installs and configures a Kubernetes control node, initializes
+# the cluster, and generates the worker node join command.
+
+# Error handling
 set -euo pipefail
 
-NODE_NAME="${1:-k8s-control}"
-
+# Require root privileges
 if [[ $EUID -ne 0 ]]; then
     echo "Run this script with sudo." >&2
     exit 1
 fi
 
-if [[ -f /etc/kubernetes/admin.conf ]]; then
-    echo "Control plane already initialized. Run kubeadm token create --print-join-command for a new token."
-    exit 0
-fi
+# Set the hostname
+sudo hostnamectl set-hostname k8s-control
 
-if [[ $(stat -fc %T /sys/fs/cgroup) != cgroup2fs ]]; then
-    echo "This script requires cgroup v2." >&2
-    exit 1
-fi
+# Configure kernel modules
+cat <<EOF | sudo tee /etc/modules-load.d/containerd.conf
+overlay
+br_netfilter
+EOF
 
-# Install dependencies and container runtime.
-apt-get update
-apt-get install -y curl ca-certificates gnupg containerd
+sudo modprobe overlay
+sudo modprobe br_netfilter
 
-# Recent Kubernetes releases need a modern CRI runtime.
-RUNTIME_VERSION="$(containerd --version)"
-if [[ ! $RUNTIME_VERSION =~ [[:space:]]v?([0-9]+)\.[0-9]+\.[0-9]+ ]] ||
-   (( BASH_REMATCH[1] < 2 )); then
-    echo "Install containerd 2.x or newer and rerun; the distribution package is too old." >&2
-    exit 1
-fi
+# Configure network forwarding
+cat <<EOF | sudo tee /etc/sysctl.d/99-kubernetes-cri.conf
+net.bridge.bridge-nf-call-iptables = 1
+net.ipv4.ip_forward                = 1
+net.bridge.bridge-nf-call-ip6tables = 1
+EOF
 
-# Retrieve the latest stable Kubernetes minor version.
-K8S_VERSION="$(curl -fsSL https://dl.k8s.io/release/stable.txt | cut -d. -f1,2)"
-if [[ ! $K8S_VERSION =~ ^v[0-9]+\.[0-9]+$ ]]; then
-    echo "Could not determine the latest stable Kubernetes version." >&2
-    exit 1
-fi
+sudo sysctl --system
 
-# Configure the hostname and kernel prerequisites.
-hostnamectl set-hostname "$NODE_NAME"
-echo overlay > /etc/modules-load.d/kubernetes.conf
-modprobe overlay
+# Install and configure containerd
+sudo apt-get update && sudo apt-get install -y containerd
+sudo mkdir -p /etc/containerd
+sudo containerd config default | sudo tee /etc/containerd/config.toml
+sudo systemctl restart containerd
 
-# Required by kubeadm preflight; does not configure a Pod CIDR or CNI.
-echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-kubernetes.conf
-sysctl -p /etc/sysctl.d/99-kubernetes.conf
+# Disable swap
+sudo swapoff -a
+sudo cat /etc/fstab
 
-# Configure containerd for systemd cgroups.
-mkdir -p /etc/containerd
-if [[ -f /etc/containerd/config.toml ]]; then
-    cp -n /etc/containerd/config.toml /etc/containerd/config.toml.k8s-backup
-fi
-containerd config default > /etc/containerd/config.toml
-sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
-systemctl enable containerd
-systemctl restart containerd
+# Install Kubernetes dependencies
+sudo apt-get update && sudo apt-get install -y apt-transport-https curl
+
+# Configure the Kubernetes repository
+sudo mkdir -p -m 755 /etc/apt/keyrings
+
+curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.38/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+ls -l /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.38/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list
+
+sudo apt-get update
+cat /etc/apt/sources.list.d/kubernetes.list
+
+# Install Kubernetes packages
+sudo apt-get install -y kubelet kubeadm kubectl
+
+# Verify installed versions
+kubeadm version
+kubectl version --client
+kubelet --version
+
+# Enable and start kubelet
+sudo systemctl enable kubelet
+sudo systemctl start kubelet
+
+# Initialize the Kubernetes control plane
+sudo kubeadm init
+
+# Generate the worker node join command
+sudo kubeadm token create --print-join-command
