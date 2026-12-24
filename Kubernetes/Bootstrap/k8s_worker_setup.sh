@@ -70,3 +70,5 @@ kubelet --version
 sudo systemctl enable kubelet
 sudo systemctl start kubelet
 
+
+#add --ignore-preflight-errors=SystemVerification to the kubeadm join command if needed for older Linux distributions with cgroups v1 compatibility issues

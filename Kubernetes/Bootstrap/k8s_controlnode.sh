@@ -87,6 +87,5 @@ sudo kubeadm init --config kubeadm-config.yaml --ignore-preflight-errors=SystemV
 
     
 
-
 # Generate the worker node join command
 sudo kubeadm token create --print-join-command
