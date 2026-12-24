@@ -5,6 +5,8 @@
 # Error handling
 set -euo pipefail
 
+NODE_NAME="control"
+
 # Require root privileges
 if [[ $EUID -ne 0 ]]; then
     echo "Run this script with sudo." >&2
@@ -12,7 +14,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 # Set the hostname
-sudo hostnamectl set-hostname k8s-control
+sudo hostnamectl set-hostname k8s-$NODE_NAME
 
 # Configure kernel modules
 cat <<EOF | sudo tee /etc/modules-load.d/containerd.conf

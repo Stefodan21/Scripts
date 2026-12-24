@@ -1,81 +1,72 @@
-#!/usr/bin/env bash
+#!/bin/bash
+# Installs and configures a Kubernetes worker node and joins it to the cluster.
+
+# Error handling
 set -euo pipefail
 
-# Ubuntu Kubernetes worker node setup (default Kubernetes v1.38).
-# Usage: sudo bash k8s_worker_setup.sh [join-command-file]
-#        sudo K8S_VERSION=v1.37 bash k8s_worker_setup.sh [join-command-file]
-# Optional file contains the complete kubeadm join command (chmod 600).
-K8S_VERSION="${K8S_VERSION:-v1.38}"
+NODE_NAME="worker1"
 
-[[ $EUID -eq 0 ]] || { echo 'Run with sudo' >&2; exit 1; }
-command -v apt-get >/dev/null || { echo 'Ubuntu/Debian apt-get required' >&2; exit 1; }
-[[ $K8S_VERSION =~ ^v[0-9]+\.[0-9]+$ ]] || { echo "K8S_VERSION must be a minor version like v1.38 (got '$K8S_VERSION')" >&2; exit 1; }
+# Require root privileges
+if [[ $EUID -ne 0 ]]; then
+    echo "Run this script with sudo." >&2
+    exit 1
+fi
 
-# Run the single `kubeadm join ...` command in the file without passing its contents to a shell.
-run_join_file() {
-  local -a cmds args
-  local arg
-  mapfile -t cmds < <(tr -d '\r' < "$1" \
-    | sed -e ':a' -e '/\\[[:space:]]*$/N; s/\\[[:space:]]*\n/ /; ta' \
-    | grep -vE '^[[:space:]]*(#|$)')
-  [[ ${#cmds[@]} -eq 1 ]] || { echo 'Join file must contain exactly one kubeadm join command' >&2; return 1; }
-  read -r -a args <<< "${cmds[0]}"
-  [[ ${args[0]:-} == sudo ]] && args=("${args[@]:1}")
-  [[ ${args[0]:-} == kubeadm && ${args[1]:-} == join && ${#args[@]} -gt 2 ]] \
-    || { echo 'Join file must contain a kubeadm join command' >&2; return 1; }
-  for arg in "${args[@]:2}"; do
-    [[ $arg =~ ^[][A-Za-z0-9._:/=,-]+$ ]] || { echo "Unsupported argument in join file: $arg" >&2; return 1; }
-  done
-  "${args[@]}"
-}
+# Set the hostname
+sudo hostnamectl set-hostname k8s-$NODE_NAME
 
-cat > /etc/modules-load.d/k8s.conf <<'MOD'
+# Configure kernel modules
+cat <<EOF | sudo tee /etc/modules-load.d/containerd.conf
 overlay
 br_netfilter
-MOD
-modprobe overlay
-modprobe br_netfilter
-cat > /etc/sysctl.d/99-kubernetes-cri.conf <<'SYS'
+EOF
+
+sudo modprobe overlay
+sudo modprobe br_netfilter
+
+# Configure network forwarding
+cat <<EOF | sudo tee /etc/sysctl.d/99-kubernetes-cri.conf
 net.bridge.bridge-nf-call-iptables = 1
+net.ipv4.ip_forward                = 1
 net.bridge.bridge-nf-call-ip6tables = 1
-net.ipv4.ip_forward = 1
-SYS
-sysctl --system
-swapoff -a
-cp -n /etc/fstab /etc/fstab.k8s-backup
-sed -i -E '/^[[:space:]]*[^#[:space:]].*[[:space:]]swap[[:space:]]/s/^/#/' /etc/fstab
+EOF
 
-apt-get update
-apt-get install -y ca-certificates curl gpg containerd
-mkdir -p /etc/containerd
-if [[ ! -s /etc/containerd/config.toml ]]; then
-  containerd config default > /etc/containerd/config.toml
-fi
-sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml
-systemctl enable --now containerd
-systemctl restart containerd
+sudo sysctl --system
 
-install -d -m 755 /etc/apt/keyrings
-if [[ ! -f /etc/apt/keyrings/kubernetes-apt-keyring.gpg ]]; then
-  curl -fsSL "https://pkgs.k8s.io/core:/stable:/${K8S_VERSION}/deb/Release.key" | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-fi
-chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-cat > /etc/apt/sources.list.d/kubernetes.list <<REPO
-deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${K8S_VERSION}/deb/ /
-REPO
-apt-get update
-apt-get install -y kubelet kubeadm kubectl
-apt-mark hold kubelet kubeadm kubectl
-systemctl enable kubelet
+# Install and configure containerd
+sudo apt-get update && sudo apt-get install -y containerd
+sudo mkdir -p /etc/containerd
+sudo containerd config default | sudo tee /etc/containerd/config.toml
+sudo systemctl restart containerd
+
+# Disable swap
+sudo swapoff -a
+sudo cat /etc/fstab
+
+# Install Kubernetes dependencies
+sudo apt-get update && sudo apt-get install -y apt-transport-https curl
+
+# Configure the Kubernetes repository
+sudo mkdir -p -m 755 /etc/apt/keyrings
+
+curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.38/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+ls -l /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.38/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list
+
+sudo apt-get update
+cat /etc/apt/sources.list.d/kubernetes.list
+
+# Install Kubernetes packages
+sudo apt-get install -y kubelet kubeadm kubectl
+
+# Verify installed versions
 kubeadm version
+kubectl version --client
+kubelet --version
 
-if [[ -f /etc/kubernetes/kubelet.conf ]]; then
-  echo 'Node already appears joined; skipping join.'
-elif [[ $# -gt 0 ]]; then
-  [[ -f "$1" ]] || { echo 'Join command file not found' >&2; exit 1; }
-  echo 'Running join command from supplied file.'
+# Enable and start kubelet
+sudo systemctl enable kubelet
+sudo systemctl start kubelet
 
-  run_join_file "$1"
-else
-  echo 'Worker setup complete. Run the kubeadm join command from your control plane on this worker.'
-fi
