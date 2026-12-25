@@ -92,3 +92,11 @@ sudo kubeadm init --config kubeadm-config.yaml --ignore-preflight-errors=SystemV
 
 # Generate the worker node join command
 sudo kubeadm token create --print-join-command
+
+#CNI networking plugin installation
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
+
+# Wait for Calico pods to be ready
+kubectl wait --for=condition=ready pod --all -n kube-system --timeout=300s
+
+echo "Calico CNI plugin installation completed."
